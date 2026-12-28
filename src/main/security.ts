@@ -66,7 +66,9 @@ export function secureWebPreferences(options: SecurePrefsOptions): WebPreference
     sandbox: true,
     nodeIntegration: false,
     nodeIntegrationInWorker: false,
-    nodeIntegrationInSubFrames: false,
+    // For a page of the web: that a session's preload scripts reach its frames as well as itself, where user scripts of an
+    // extension are meant for them (main/user-scripts.ts). A sandboxed page has no Node in any frame.
+    nodeIntegrationInSubFrames: options.tab === true,
     webSecurity: true,
     allowRunningInsecureContent: false,
     experimentalFeatures: false,
@@ -88,6 +90,13 @@ export function secureWebPreferences(options: SecurePrefsOptions): WebPreference
   if (options.quiet) prefs.focusOnNavigation = false;
   return prefs;
 }
+
+/**
+ * A window that a page opens: Chromium makes its contents, with what keeps the opener safe (sandbox, isolation, no Node)
+ * and nothing else from above. Its frames are to be reached like a tab's. Said twice: to Chromium as the window opens,
+ * and again with the view its contents are put into, which takes the first word back.
+ */
+export const OPENED_BY_A_PAGE = { webPreferences: { nodeIntegrationInSubFrames: true } } as const;
 
 /** Who chooses a certificate a site asks for (main/client-certificate.ts); until it is set, none is given. */
 let chooseCertificate: CertificateChooser | null = null;

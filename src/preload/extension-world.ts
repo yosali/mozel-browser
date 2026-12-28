@@ -7,6 +7,7 @@
 // - An event of the package's can be left again and asked whether it is listened to; the package's could not (its
 //   `removeListener` removed nothing, `hasListener` threw).
 // - chrome.downloads is there for an extension that asks for it, answered by main/extension-downloads.ts.
+// - So is chrome.userScripts, with what its scripts say to it: extension-user-scripts.ts.
 // - The names beside the functions (constants, lists of values) and events that never come here: shared/extension-names.ts.
 // - What Chrome does when it installs, updates or starts an extension and Electron does not: `onInstalled` and
 //   `onStartup` say so, and the lists of rules its manifest turns on are turned on, once for each version.
@@ -16,6 +17,7 @@
 
 import { EXTENSION_EVENTS_THAT_NEVER_COME, EXTENSION_NAMES } from '../shared/extension-names.ts';
 import { OWN_RULES_ID } from '../shared/own-rules.ts';
+import { userScripts } from './extension-user-scripts.ts';
 
 type Callback = (value?: unknown) => void;
 type Api = Record<string, unknown>;
@@ -33,7 +35,7 @@ interface Kit {
     addExtensionListener: (extensionId: string, name: string, listener: (...args: unknown[]) => void) => void;
   };
   extensionId: string;
-  manifest: { permissions?: unknown[]; background?: { service_worker?: string; page?: string }; declarative_net_request?: { rule_resources?: unknown[] } };
+  manifest: { manifest_version?: number; permissions?: unknown[]; background?: { service_worker?: string; page?: string }; declarative_net_request?: { rule_resources?: unknown[] } };
   /** Runs `run` while `chrome.runtime.lastError` says `why`. */
   failing: (why: string | undefined, run: () => void) => void;
 }
@@ -272,6 +274,22 @@ export function extend({ chrome, definitions, Event, electron, extensionId, mani
     }),
   };
 
+  // ----- user scripts ----------------------------------------------------------------------------------
+
+  // (Were Electron's engine to give the API some day, the extension has the engine's.)
+  const scripts =
+    (manifest.manifest_version ?? 0) >= 3 && permissions.includes('userScripts') && chrome['userScripts'] === undefined
+      ? userScripts({ main, on: (name, listener) => electron.addExtensionListener(extensionId, name, listener), failed: () => runtime?.lastError?.message, failing, answer: (asked, callback) => answer(asked, callback), callbackOf })
+      : null;
+  if (scripts) {
+    definitions['userScripts'] = { factory: () => scripts.api };
+    const packageTabs = definitions['tabs'];
+    if (packageTabs) {
+      const { factory } = packageTabs;
+      packageTabs.factory = (base) => scripts.tabs(factory(base) as Api, base);
+    }
+  }
+
   // ----- names --------------------------------------------------------------------------------------------
 
   for (const part of new Set([...Object.keys(EXTENSION_NAMES), ...Object.keys(EXTENSION_EVENTS_THAT_NEVER_COME)])) {
@@ -321,7 +339,7 @@ export function extend({ chrome, definitions, Event, electron, extensionId, mani
   const packageRuntime = definitions['runtime'];
   if (packageRuntime) {
     const { factory } = packageRuntime;
-    packageRuntime.factory = (base) => Object.assign(factory(base) as Api, { onInstalled: installed.api, onStartup: startup.api });
+    packageRuntime.factory = (base) => Object.assign(factory(base) as Api, { onInstalled: installed.api, onStartup: startup.api, ...scripts?.runtime });
   }
 
   // Mozel's own rules lie in an extension beside this one (main/request-path.ts): it is not the user's, and no other

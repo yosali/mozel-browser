@@ -7,11 +7,10 @@
 // - Every message is checked first (extension-guard.ts): it must come from a frame or service worker of the extension it
 //   names; the package takes the caller's word for that. The package registers its handlers for frames once and for each
 //   extension's service worker when it starts: both registrations are intercepted here and put behind the guard.
-// - The package registers a preload for every frame and service worker of the web session (Electron has no narrower
-//   way). Its own copy runs in every service worker, a web site's too, and exposes its channel there. Mozel registers a
-//   copy instead (scripts/build.mjs) that checks whose world it is and does nothing in a web page or a site's worker. In
-//   an extension's own page and worker the channel stays reachable by the extension's code, which is why the guard
-//   matters.
+// - The package registers a preload for every frame and service worker of the web session. Its own copy runs in every
+//   service worker, a web site's too, and exposes its channel there. Mozel registers a copy instead (scripts/build.mjs),
+//   for the pages and workers of extensions alone, that also looks whose world it is before it does anything. In an
+//   extension's own page and worker the channel stays reachable by the extension's code, which is why the guard matters.
 // - Tab requests follow Mozel's own rules: an address loads only if a tab may show it, a window is a tab, and Mozel's
 //   window is never closed.
 // - Programs on this computer (native messaging) are Mozel's own part: native-hosts.ts, and in the preload what
@@ -19,10 +18,11 @@
 // - Downloads are Mozel's own (extension-downloads.ts), and so is what Chrome does when it installs, updates or starts
 //   an extension: the events that say so, and the lists of rules its manifest turns on. The extension's side of both is
 //   src/preload/extension-world.ts.
+// - The scripts extensions run on pages for their user (chrome.userScripts) are Mozel's own part: user-scripts.ts.
 // docs/SECURITY.md, "Extensions".
 
 import path from 'node:path';
-import { app, ipcMain, WebContentsView, type BaseWindow, type Extension, type ContextMenuParams, type IpcMainEvent, type IpcMainInvokeEvent, type IpcMainServiceWorkerInvokeEvent, type MenuItem, type Session, type WebContents } from 'electron';
+import { app, ipcMain, webContents, WebContentsView, type BaseWindow, type Extension, type ContextMenuParams, type IpcMainEvent, type IpcMainInvokeEvent, type IpcMainServiceWorkerInvokeEvent, type MenuItem, type Session, type WebContents } from 'electron';
 import { ElectronChromeExtensions } from 'electron-chrome-extensions';
 import type { DownloadManager } from './downloads.ts';
 import { ExtensionDownloads } from './extension-downloads.ts';
@@ -30,6 +30,8 @@ import { crxRefusal } from './extension-guard.ts';
 import type { ExtensionManager } from './extensions.ts';
 import { NativeHosts, type Asker } from './native-hosts.ts';
 import { secureWebPreferences } from './security.ts';
+import { UserScripts } from './user-scripts.ts';
+import type { Listeners, Speaker } from './user-script-messages.ts';
 
 interface ExtensionApiDeps {
   session: Session;
@@ -48,22 +50,30 @@ interface ExtensionApiDeps {
   /** A button's state changed (badge, title, popup): the buttons are redrawn. */
   onActions: () => void;
   downloads: DownloadManager;
+  /** Where the user scripts of extensions are kept, and the script that runs them beside a page (main/user-scripts.ts). */
+  userScripts: { dir: string; script: string };
   /** What Mozel knows of each extension: what it was told, which lists are due (main/extensions.ts). */
-  life: Pick<ExtensionManager, 'news' | 'noteTold' | 'takeStart' | 'listsDue' | 'noteLists' | 'syncInLocal' | 'noteSyncCleared'>;
+  life: Pick<ExtensionManager, 'isOn' | 'news' | 'noteTold' | 'takeStart' | 'listsDue' | 'noteLists' | 'syncInLocal' | 'noteSyncCleared'>;
 }
 
 /** The part of the package that sends an event to the extensions that listen, waking a worker that sleeps. */
 interface EventRouter {
+  listeners: Listeners;
   sendEvent: (extensionId: string | undefined, event: string, ...args: unknown[]) => void;
 }
 /** Its list of windows and tabs. */
 interface TabStore {
+  tabs: Set<WebContents>;
   windows: Set<BaseWindow>;
   lastFocusedWindowId?: number;
   windowDetailsCache: Map<number, unknown>;
   addWindow: (window: BaseWindow) => void;
   getLastFocusedWindow: () => BaseWindow | null | undefined;
   on: (event: 'tab-removed', listener: () => void) => unknown;
+}
+/** What it tells extensions of a tab. */
+interface TabDetails {
+  getTabDetails: (contents: WebContents) => Record<string, unknown> | undefined;
 }
 /** The items extensions added to the context menu, by extension and by the item's own id. */
 type Menus = Map<string, Map<unknown, Record<string, unknown>>>;
@@ -84,6 +94,8 @@ type Handler = (event: IpcMainInvokeEvent | IpcMainEvent, ...args: unknown[]) =>
 const ASKING = new Set(['crx-msg', 'crx-msg-remote', 'crx-add-listener', 'crx-remove-listener']);
 /** What an extension may change of an item it added to the context menu. */
 const MENU_PROPS = new Set(['checked', 'contexts', 'documentUrlPatterns', 'enabled', 'parentId', 'targetUrlPatterns', 'title', 'type', 'visible']);
+/** What Mozel answers itself: what its own script in the extension's world asks, chrome.downloads and chrome.userScripts. */
+const OWN = /^(mozel|downloads|userScripts)\./;
 /** What an extension asks of a program on this computer: Mozel answers it itself. */
 const NATIVE = new Set<unknown>(['runtime.connectNative', 'runtime.disconnectNative', 'runtime.sendNativeMessage']);
 
@@ -96,6 +108,9 @@ function senderUrl(event: IpcMainInvokeEvent | IpcMainEvent): string {
     return '';
   }
 }
+
+/** Who of an extension asks: its worker, or a page of its own. */
+const speakerOf = (event: IpcMainInvokeEvent | IpcMainServiceWorkerInvokeEvent): Speaker => ('serviceWorker' in event ? { end: 'worker', url: event.serviceWorker.scriptURL } : { end: event.sender.id, url: senderUrl(event) });
 
 /** The frame or the service worker that asks, as native-hosts.ts speaks to it. */
 function askerOf(event: IpcMainInvokeEvent | IpcMainServiceWorkerInvokeEvent, session: Session): Asker | null {
@@ -161,6 +176,7 @@ export class ExtensionApi {
   private readonly deps: ExtensionApiDeps;
   private readonly hosts = new NativeHosts(() => app.getPath('userData'));
   private readonly downloads: ExtensionDownloads;
+  private readonly scripts: UserScripts;
   private readonly router: EventRouter;
   private readonly store: TabStore;
   private readonly menus: Menus;
@@ -181,7 +197,7 @@ export class ExtensionApi {
       (event: E, ...args: unknown[]): unknown => {
         const refusal = crxRefusal(channel, { url: from(event) }, args);
         if (refusal === null && channel === 'crx-msg' && NATIVE.has(args[1])) return this.native(event as IpcMainInvokeEvent | IpcMainServiceWorkerInvokeEvent, args);
-        if (refusal === null && channel === 'crx-msg' && /^(mozel|downloads)\./.test(args[1] as string)) return this.own(args);
+        if (refusal === null && channel === 'crx-msg' && OWN.test(args[1] as string)) return this.own(event as IpcMainInvokeEvent | IpcMainServiceWorkerInvokeEvent, args);
         if (refusal === null) {
           if (channel === 'crx-msg') this.keepWindow();
           return listener(event, ...args);
@@ -252,11 +268,13 @@ export class ExtensionApi {
       ipcMain.on = on;
     }
     // (Kept by the package for itself; a version that names them otherwise is noticed here, not when an event is lost.)
-    const { ctx, api } = this.api as unknown as { ctx?: { router?: Partial<EventRouter>; store?: Partial<TabStore> }; api?: { contextMenus?: { menus?: unknown } } };
+    const { ctx, api } = this.api as unknown as { ctx?: { router?: Partial<EventRouter>; store?: Partial<TabStore> }; api?: { contextMenus?: { menus?: unknown }; tabs?: Partial<TabDetails> } };
     const menus = api?.contextMenus?.menus;
-    if (typeof ctx?.router?.sendEvent !== 'function' || !(ctx.store?.windows instanceof Set) || !(ctx.store.windowDetailsCache instanceof Map) || !(menus instanceof Map)) {
-      throw new Error('electron-chrome-extensions has changed: its router, its windows or its menus are not where they were');
+    const known = ctx?.router?.listeners instanceof Map && typeof ctx.router.sendEvent === 'function' && ctx.store?.windows instanceof Set && ctx.store.tabs instanceof Set && ctx.store.windowDetailsCache instanceof Map;
+    if (!known || !(menus instanceof Map) || typeof api?.tabs?.getTabDetails !== 'function') {
+      throw new Error('electron-chrome-extensions has changed: its router, its windows, its tabs or its menus are not where they were');
     }
+    const details = api.tabs as TabDetails;
     this.router = ctx.router as EventRouter;
     this.store = ctx.store as TabStore;
     this.menus = menus as Menus;
@@ -268,14 +286,31 @@ export class ExtensionApi {
       nameOf: (id) => deps.session.extensions.getExtension(id)?.name ?? '',
       tell: (event, ...args) => this.router.sendEvent(undefined, event, ...args),
     });
-    deps.session.extensions.on('extension-unloaded', (_event, ext) => void this.listed.delete(ext.id));
+    this.scripts = new UserScripts({
+      ...deps.userScripts,
+      session: deps.session,
+      ipc: ipcMain,
+      listeners: this.router.listeners,
+      contents: (id) => webContents.fromId(id),
+      tab: (id) => [...this.store.tabs].find((one) => !one.isDestroyed() && one.id === id) ?? null,
+      describe: (contents) => (this.store.tabs.has(contents) ? details.getTabDetails(contents) : undefined),
+    });
+    deps.session.extensions.on('extension-unloaded', (_event, ext) => {
+      this.listed.delete(ext.id);
+      this.scripts.unloaded(ext.id);
+    });
+    // One that loads itself again (chrome.runtime.reload) is on the list already, and nobody else says that it is there.
+    deps.session.extensions.on('extension-loaded', (_event, ext) => {
+      if (deps.life.isOn(ext.id)) void this.ready(ext).then(() => this.loaded(ext));
+    });
     // The package has registered its preload for every frame and service worker of the session. Mozel's copy replaces it:
-    // it does nothing in a world that is not an extension's.
+    // no web page and no worker of a site is given it.
     for (const script of deps.session.getPreloadScripts()) {
       if (path.basename(script.filePath) === path.basename(deps.preload)) deps.session.unregisterPreloadScript(script.id);
     }
-    deps.session.registerPreloadScript({ id: 'mozel-extension-frames', type: 'frame', filePath: deps.preload });
-    deps.session.registerPreloadScript({ id: 'mozel-extension-workers', type: 'service-worker', filePath: deps.preload });
+    const matches = ['chrome-extension://*/*'];
+    deps.session.registerPreloadScript({ id: 'mozel-extension-frames', type: 'frame', filePath: deps.preload, matches });
+    deps.session.registerPreloadScript({ id: 'mozel-extension-workers', type: 'service-worker', filePath: deps.preload, matches });
     // Notified when any button's state changes, as the package's toolbar element would be.
     const watcher = { id: -1, session: deps.session, isDestroyed: () => false, once: () => undefined, send: () => deps.onActions() };
     void this.ask('browserAction.addObserver', watcher);
@@ -332,11 +367,13 @@ export class ExtensionApi {
     return Array.isArray(manifest?.permissions) && manifest.permissions.includes(permission);
   }
 
-  /** What Mozel answers itself: chrome.downloads, and its own side of src/preload/extension-world.ts. */
-  private async own([id, what, ...args]: readonly unknown[]): Promise<unknown> {
+  /** What Mozel answers itself: chrome.downloads and userScripts, and its own side of src/preload/extension-world.ts. */
+  private async own(event: IpcMainInvokeEvent | IpcMainServiceWorkerInvokeEvent, [id, what, ...args]: readonly unknown[]): Promise<unknown> {
     const extensionId = id as string;
     const { life } = this.deps;
-    if ((what as string).startsWith('mozel.')) await this.known(extensionId).there;
+    const [part = '', name = '', more = ''] = (what as string).split('.');
+    if (part !== 'downloads') await this.known(extensionId).there;
+    if (part === 'mozel' && name === 'scripts') return this.scripts.talk(extensionId, speakerOf(event), more, args);
     switch (what) {
       // Its background script listens to being told that it was installed or updated, or that the browser started. Electron
       // never says either; each is said once.
@@ -358,13 +395,24 @@ export class ExtensionApi {
       case 'mozel.syncCleared':
         return life.noteSyncCleared(extensionId);
     }
-    const name = (what as string).split('.');
-    if (name[0] !== 'downloads') throw new Error('Rejected: unknown');
-    if (!this.asksFor(extensionId, 'downloads')) return { error: 'The extension does not ask for downloads' };
-    return this.downloads.answer(extensionId, name[1] ?? '', args).then(
-      (value) => ({ value }),
-      (error: Error) => ({ error: error.message }),
-    );
+    if (part === 'mozel') throw new Error('Rejected: unknown');
+    if (!this.asksFor(extensionId, part)) return { error: `The extension does not ask for ${part}` };
+    return Promise.resolve()
+      .then(() => (part === 'downloads' ? this.downloads.answer(extensionId, name, args) : this.scripts.answer(extensionId, name, args)))
+      .then(
+        (value) => ({ value }),
+        (error: Error) => ({ error: error.message }),
+      );
+  }
+
+  /** An extension was loaded: when this resolves, its user scripts from before stand beside the pages again. */
+  async ready(ext: Extension): Promise<void> {
+    await this.scripts.loaded(ext).catch((error: unknown) => console.warn('[extensions] the user scripts of', ext.name, 'are not in place:', error));
+  }
+
+  /** What extensions left that are not there any more goes. `folders`: those of the extensions that are. */
+  tidy(folders: readonly string[]): void {
+    void this.scripts.tidy(folders).catch((error: unknown) => console.warn('[extensions] user scripts of extensions that are gone are still there:', error));
   }
 
   /** An extension is there, and on Mozel's list. */

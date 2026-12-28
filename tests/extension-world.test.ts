@@ -201,6 +201,78 @@ test('chrome.downloads is there for an extension that asks for it, and says what
   assert.deepEqual(seen, [{ id: 3 }]);
 });
 
+test('chrome.userScripts is there for an extension of the newer manifest that asks for it, and the engine’s own when it has one', async () => {
+  const manifest = { manifest_version: 3, permissions: ['userScripts'] };
+  const names = ['register', 'update', 'unregister', 'getScripts', 'configureWorld', 'resetWorldConfiguration', 'getWorldConfigurations', 'execute'];
+  assert.equal(world({ manifest_version: 3, permissions: ['scripting'] }, {}).chrome['userScripts'], undefined);
+  assert.equal(world({ ...manifest, manifest_version: 2 }, {}).chrome['userScripts'], undefined);
+  const own = { register: () => 'the engine’s' };
+  assert.equal(world(manifest, { userScripts: own }).chrome['userScripts'], own);
+  const w = world(manifest, {}, { 'userScripts.getScripts': () => ({ value: [] }), 'userScripts.register': () => ({ error: "Duplicate script ID 'x'" }), 'userScripts.unregister': () => ({}) });
+  const api = w.chrome['userScripts']!;
+  for (const name of names) assert.equal(typeof api[name], 'function', name);
+  assert.deepEqual(api['ExecutionWorld'], { MAIN: 'MAIN', USER_SCRIPT: 'USER_SCRIPT' });
+  assert.deepEqual(await (api['getScripts'] as Fn)({ ids: ['x'] }), []);
+  assert.deepEqual(w.asked, [['userScripts.getScripts', { ids: ['x'] }]]);
+  assert.deepEqual(await called(w, api, 'register', [{ id: 'x' }]), { value: undefined, error: "Duplicate script ID 'x'" });
+  await assert.rejects((api['register'] as (scripts: object[]) => Promise<unknown>)([{ id: 'x' }]), /Duplicate/);
+  assert.equal(await (api['unregister'] as Fn)(), undefined);
+});
+
+test('what a user script says is heard by its own listeners: main is told of an answer, not of silence, and of a port’s end', () => {
+  const w = world({ manifest_version: 3, permissions: ['userScripts'] }, {});
+  const { onUserScriptMessage, onUserScriptConnect } = w.chrome['runtime'] as unknown as Record<string, { addListener: Fn }>;
+  assert.deepEqual(w.registered, []);
+  onUserScriptMessage!.addListener((message: unknown, sender: unknown, answer: unknown) => (message === 'ask' ? void (answer as Fn)([message, sender]) : undefined));
+  onUserScriptMessage!.addListener(() => undefined);
+  w.say('runtime.onUserScriptMessage', 'q1', '"ask"', { id: ID });
+  w.say('runtime.onUserScriptMessage', 'q2', '"else"', { id: ID });
+  assert.deepEqual(w.asked, [['mozel.scripts.answer', 'q1', { value: `["ask",{"id":"${ID}"}]` }]]);
+  const seen: unknown[] = [];
+  type Port = { name: string; sender: unknown; postMessage: Fn; disconnect: Fn; onMessage: { addListener: Fn }; onDisconnect: { addListener: Fn } };
+  onUserScriptConnect!.addListener((port: unknown) => {
+    const { name, sender, onMessage, onDisconnect, postMessage } = port as Port;
+    seen.push(name, sender);
+    onMessage.addListener((message: unknown) => (seen.push(message), postMessage({ got: message })));
+    onDisconnect.addListener(() => seen.push('gone'));
+  });
+  assert.deepEqual(w.registered, ['runtime.onUserScriptMessage', 'mozel.scriptPort', 'runtime.onUserScriptConnect'], 'main is asked once for each');
+  w.say('runtime.onUserScriptConnect', 'p1', 'line', { id: ID });
+  w.say('mozel.scriptPort', 'p1', 'post', '1');
+  w.say('mozel.scriptPort', 'another', 'post', '2');
+  w.say('mozel.scriptPort', 'p1', 'closed', null);
+  w.say('mozel.scriptPort', 'p1', 'post', '3');
+  assert.deepEqual(seen, ['line', { id: ID }, 1, 'gone']);
+  assert.deepEqual(w.asked.at(-1), ['mozel.scripts.post', 'p1', '{"got":1}']);
+});
+
+test('tabs.sendMessage reaches the user scripts of a tab as well as its content scripts: the first answer counts', async () => {
+  const NOBODY = 'Could not establish connection. Receiving end does not exist.';
+  const SILENT = 'The message port closed before a response was received.';
+  /** The outcome for a callback and for a promise, when the content scripts say one thing and the user scripts another. */
+  const outcome = async (content: { value?: unknown; error?: string }, user: unknown): Promise<unknown> => {
+    let failed: string | undefined;
+    const sendMessage = (_tab: unknown, _message: unknown, _options: unknown, done: unknown): void => {
+      failed = content.error;
+      (done as Fn)(content.value);
+      failed = undefined;
+    };
+    const runtime = { id: ID } as Api;
+    Object.defineProperty(runtime, 'lastError', { get: () => (failed === undefined ? undefined : { message: failed }) });
+    const w = world({ manifest_version: 3, permissions: ['userScripts'] }, { runtime, tabs: { sendMessage } }, { 'mozel.scripts.toTab': () => user });
+    const { value, error } = await called(w, w.chrome['tabs']!, 'sendMessage', 7, { a: 1 }, { frameId: 0 });
+    assert.deepEqual(w.asked, [['mozel.scripts.toTab', 7, '{"a":1}', { frameId: 0 }]]);
+    return error ?? value;
+  };
+  assert.equal(await outcome({ error: NOBODY }, { value: '"user"' }), 'user');
+  assert.equal(await outcome({ value: 'content' }, { error: NOBODY }), 'content');
+  assert.equal(await outcome({ error: SILENT }, { value: '"user"' }), 'user');
+  assert.equal(await outcome({ error: NOBODY }, { error: NOBODY }), NOBODY);
+  assert.equal(await outcome({ error: SILENT }, { error: NOBODY }), SILENT);
+  assert.equal(await outcome({ error: NOBODY }, { none: true }), SILENT);
+  assert.equal(await outcome({ error: NOBODY }, { error: 'its fault' }), 'its fault');
+});
+
 test('it asks once whether it was installed or the browser started, for what it listens to', async () => {
   const told = { installed: { reason: 'install' }, startup: true };
   const w = world({ background: { service_worker: 'sw.js' } }, {}, { 'mozel.news': () => told });

@@ -96,6 +96,7 @@ const WORDS: Record<string, string> = {
   tabs: 'See the addresses and titles of your tabs',
   activeTab: 'Act on the page in front when you use it',
   scripting: 'Run its scripts in pages',
+  userScripts: 'Run scripts you add to it in pages',
   cookies: 'Read and change cookies',
   webRequest: 'See the requests pages make',
   webRequestBlocking: 'Hold back or change the requests pages make',
@@ -129,8 +130,8 @@ const WORDS: Record<string, string> = {
  * Chrome APIs an extension may ask for that Mozel does not have (measured with Electron 45.8.2). The engine has alarms,
  * declarativeNetRequest, dns, idle, management, offscreen, permissions, power, runtime, scripting, storage, system,
  * tabs and webRequest itself (for the ones about requests: main/request-path.ts); electron-chrome-extensions 4.10.0 adds
- * action, contextMenus, cookies, notifications, webNavigation, windows and more of runtime and tabs; downloads is
- * Mozel's own. The package's commands, privacy and topSites exist in name only.
+ * action, contextMenus, cookies, notifications, webNavigation, windows and more of runtime and tabs; downloads and
+ * userScripts are Mozel's own. The package's commands, privacy and topSites exist in name only.
  */
 const NOT_IN_MOZEL: ReadonlySet<string> = new Set([
   'sidePanel',
@@ -151,7 +152,6 @@ const NOT_IN_MOZEL: ReadonlySet<string> = new Set([
   'privacy',
   // (Electron asks the app who signs in to a site, not the extension: its listener is never called.)
   'webRequestAuthProvider',
-  'userScripts',
   'browsingData',
   'contentSettings',
   'declarativeContent',

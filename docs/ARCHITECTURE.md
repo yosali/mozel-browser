@@ -11,7 +11,7 @@ How Mozel is put together, for somebody about to change it. The reasons for its 
 │ IpcRouter (validate + sender check)   policy (navigation, permissions, downloads)                 │
 │ links to T3 Code and Orca   board files   store (userData JSON)   menu / shortcuts                │
 └──────────┬───────────────────────────────┬──────────────────────────────────┬────────────────────┘
-           │ contextBridge (typed, narrow) │ no preload, no IPC               │ child processes
+           │ contextBridge (typed, narrow) │ no preload, no IPC (*)           │ child processes
 ┌──────────▼──────────────┐    ┌───────────▼───────────────┐      ┌───────────▼──────────────────┐
 │ chrome renderer          │    │ web tab renderers          │      │ terminals: the user's shell   │
 │ mozel://app (sandboxed)   │    │ one WebContentsView each   │      │ owned by PtyManager           │
@@ -27,7 +27,8 @@ How Mozel is put together, for somebody about to change it. The reasons for its 
   the chrome session only. That session is in memory, so what the page must remember is kept by main.
 - **A conversation** on the stage is a page of the chrome's own in a process of its own, laid over its pane as a web page is
   (section 7): however long it is and however fast its agent writes, the window's page goes on drawing the tabs.
-- **Web tabs** are `WebContentsView`s laid over the page's content area. They have no preload of Mozel's and no IPC. A native
+- **Web tabs** are `WebContentsView`s laid over the page's content area. They have no preload and no IPC; (*) only beside the
+  pages where an extension runs its user's scripts stands a script of Mozel's (`src/main/user-scripts.ts`). A native
   view always paints over the page under it, so whatever must stand over a web page is a view or a window of its own: the
   command palette (`src/main/overlay.ts`), questions (`src/main/ask-view.ts`), a sidebar that peeks
   (`src/main/sheet-window.ts`), the list under a login field (`src/main/fill-view.ts`).
@@ -51,6 +52,7 @@ src/
     asker.ts, ask-view.ts   every question Mozel puts ("Questions")
     pty.ts     PtyManager; foreground.ts: which program holds a terminal
     extensions.ts, extension-*.ts, request-path.ts, native-hosts.ts   extensions
+    user-scripts.ts, user-script-messages.ts   chrome.userScripts: the scripts beside pages, and what they say
     webauthn.ts, key-*.ts, fido/   security keys, with their PIN
     passwords.ts, cards.ts, autofill.ts   the sealed stores and what a page is offered
     t3/, orca/, host-kit/   the links to T3 Code and Orca, and what a host link is made of
@@ -58,8 +60,9 @@ src/
     git.ts, git-write.ts, tasks.ts, hosts.ts, pull-request.ts and the other git hosts
     agent/     conversations of no host kept in the profile (read only), the one-shot asks of a host,
                and the environment of the user's login shell
-  preload/     chrome.ts: invoke and on, over an allowlist; extension-world.ts: Mozel's part in an
-               extension's own world
+  preload/     chrome.ts: invoke and on, over an allowlist; extension-world.ts, extension-user-scripts.ts: Mozel's
+               part in an extension's own world; user-script-frame.ts: beside a page with user scripts,
+               user-script-world.ts: in the scripts' own world
   own-rules/   Mozel's own request rules, as an extension without code
   renderer/    the interface: plain TypeScript, no framework
     app.ts, store.ts, side-shapes.ts   the page, its state, the two sidebars' shapes

@@ -42,6 +42,7 @@ export const EXTENSION_NAMES: Record<string, Record<string, unknown>> = {
     IPHandlingPolicy: valueNames('default', 'default_public_and_private_interfaces', 'default_public_interface_only', 'disable_non_proxied_udp'),
   },
   tabs: { MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND: 2, SPLIT_VIEW_ID_NONE: -1, TAB_ID_NONE: -1, TAB_INDEX_NONE: -1, WindowType },
+  userScripts: { ExecutionWorld: valueNames('MAIN', 'USER_SCRIPT') },
   webNavigation: {
     TransitionQualifier: valueNames('client_redirect', 'server_redirect', 'forward_back', 'from_address_bar'),
     TransitionType: valueNames('link', 'typed', 'auto_bookmark', 'auto_subframe', 'manual_subframe', 'generated', 'start_page', 'form_submit', 'reload', 'keyword', 'keyword_generated'),

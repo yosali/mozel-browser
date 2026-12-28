@@ -8,7 +8,9 @@ Other things are kept there so that a restart loses nothing: where Back and Forw
 and how far its page was scrolled (addresses and titles, written when Mozel quits; pages you clear from
 the history go from it), and words you wrote to an agent and have not sent. Neither holds anything of a
 private space. The list of what you keep of T3 Code and Orca in the right sidebar is a third file of the
-profile: the projects' folders and, of a conversation you archived, its title and its last line.
+profile: the projects' folders and, of a conversation you archived, its title and its last line. The
+scripts that an extension runs on pages for you (Tampermonkey, for one) are kept as the extension gave
+them, until it changes them, is updated or is removed.
 
 ## What Mozel sends
 

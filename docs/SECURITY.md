@@ -33,8 +33,10 @@ the user's rights by design.
   `webPreferences`: `sandbox`, `contextIsolation` and `webSecurity` on; `nodeIntegration`, insecure content, experimental
   features, `<webview>` and navigation by drop off. `tests/devtools-rule.test.ts` holds every `webPreferences:` in
   `src/main` to it.
-- A web tab has no preload of Mozel's. The one script registered for the web session is the extension package's preload, in
-  a copy that does nothing outside an extension's own pages and workers ("Extensions").
+- A web tab has no preload and no IPC, with one exception: while an extension the user added runs scripts of its user's on
+  pages (Tampermonkey, for one), a script of Mozel's stands beside the pages that extension may reach ("User scripts").
+  `nodeIntegrationInSubFrames`, which is on for web tabs, lets it stand beside their frames too; a sandboxed page has no
+  Node in any frame.
 - Mozel's own pages have one preload with two functions, `invoke` and `on`, over an allowlist of channels. DevTools are off
   in them in a packaged build. No page of Mozel's is given the camera or the microphone.
 - `web-contents-created` puts the navigation policy, the window-open handler and a denial of `will-attach-webview` on every
@@ -164,9 +166,27 @@ the user's rights by design.
   named extension's own.
 - **Its own pages.** A page or a popup of an extension leads to the extension's other pages, in place or in a tab
   (`src/main/policy.ts`). No web page and no other extension leads there.
-- **Its script beside web pages.** The package registers a preload for every frame and service worker of the web session. As
-  it comes it leaves a web site's service worker with a way to its channels; so the build writes a copy that looks whose
-  world it is first (`scripts/build.mjs`), and Mozel registers that one.
+- **The package's own script.** The package registers a preload for every frame and service worker of the web session. As it
+  comes it leaves a web site's service worker with a way to its channels. Mozel registers a copy instead, for addresses of
+  extensions alone, so that no page and no worker of a site is sent it; the copy looks for itself whose world it is, too
+  (`scripts/build.mjs`).
+- **User scripts** (`chrome.userScripts`, `src/main/user-scripts.ts`): what Tampermonkey, Violentmonkey and other extensions
+  run their user's scripts with. Electron's engine has the API but lets no extension use it, so Mozel does it, as Chrome
+  describes it. Such a script is code no store has looked at; the question when the extension is added says "Run scripts you
+  add to it in pages" (Chrome has a switch for each such extension instead).
+  - A script runs only on pages of the web the extension's manifest may reach, never in the Chrome Web Store and never in a
+    private space, in a world of its extension's own with the CSP the extension gave it, or in the page's world if it asks
+    for that. It never runs in the world of the extension's content scripts, and has none of their API: only messages to
+    its own extension, and only once the extension has turned them on.
+  - What stands beside a page is a script from the app's signed bundle (`src/preload/user-script-frame.ts`), in Electron's
+    isolated world, which the page cannot reach, and the files of the scripts meant for that page. Electron's filters choose
+    them in main. A page the extension may not reach gets nothing, and so does every page while no extension has a script.
+    For an extension that runs code by itself (`execute`), frames without an address of their own in such a page have it too.
+  - A page's process is not trusted (`src/main/user-script-messages.ts`): which page speaks is read from the frame, and it
+    speaks as an extension's script only where that extension may be and has a world that speaks. It can speak to nobody
+    else, as in Chrome. What the extension says to a page reaches that page alone, never the one after it in its frame.
+  - A script's code and an extension's files are read inside the extension's folder only. What was registered lies in the
+    profile (`user-scripts/`, 0600) and goes with an update or the removal of the extension.
 - **Requests.** Electron leaves the extensions' `webRequest` and `declarativeNetRequest` without effect while the app itself
   listens to a session's requests, as Mozel does. So the first time an extension that needs them is loaded, Mozel's
   listeners on the web session go (`src/main/request-checks.ts`), and what they did is done by rules of the same engine
@@ -184,7 +204,7 @@ the user's rights by design.
 - **What an extension can do to Mozel**: open a tab (an address a tab may show, never in a private space), bring one to the
   front, close one, add to the page's menu. It is given no permission beyond its manifest while it runs.
 - An extension's popup runs in a view of its own and stays within its origin; it closes when the window loses the focus.
-- Not there: `sidePanel`, `identity`, `userScripts`, `onAuthRequired`, tab groups, shortcuts; `tabs.move`, `duplicate`,
+- Not there: `sidePanel`, `identity`, `onAuthRequired`, tab groups, shortcuts; `tabs.move`, `duplicate`,
   `discard`, `highlight` and `captureVisibleTab`; a page of an extension inside a frame has only what the engine gives it.
 
 ### Private spaces, browsing data, imports

@@ -93,11 +93,12 @@ async function copyStatic() {
   await cp(path.join(root, 'src/renderer/swipe-cue.html'), path.join(dist, 'renderer/swipe-cue.html'));
   // The agent's cursor (main/agent-layer.ts): a page of its own in a view over a page an agent drives, with no bridge.
   await cp(path.join(root, 'src/renderer/agent-layer.html'), path.join(dist, 'renderer/agent-layer.html'));
-  // Electron runs a session's preload script in every frame and every service worker, including a web site's worker,
-  // where the package's own script exposes `electron` with its IPC functions (deleting it does nothing). Mozel
-  // registers this copy instead (main/extension-api.ts): the same script, run only in chrome-extension:// pages and
-  // workers (and not in the page of Mozel's own rules, main/request-path.ts). The package looks for the script in
-  // node_modules first and beside the main bundle second, by this name.
+  // The package registers its preload script for every frame and every service worker of the session, including a web
+  // site's worker, where it exposes `electron` with its IPC functions (deleting it does nothing). Mozel registers this
+  // copy instead (main/extension-api.ts), for extensions' own pages and workers alone: the same script, which looks for
+  // itself whose world it is too, and does nothing in a frame inside another page or in the page of Mozel's own rules
+  // (main/request-path.ts). The package looks for the script in node_modules first and beside the main bundle second,
+  // by this name.
   await mkdir(path.join(dist, 'main'), { recursive: true });
   const world = await esbuild.build({ entryPoints: [path.join(root, 'src/preload/extension-world.ts')], bundle: true, write: false, format: 'iife', globalName: 'mozelWorld', platform: 'browser', target: 'chrome140', legalComments: 'none' });
   const theirs = extensionPreload(await readFile(path.join(root, 'node_modules/electron-chrome-extensions/dist/chrome-extension-api.preload.js'), 'utf8'), world.outputFiles[0].text);
@@ -113,11 +114,26 @@ async function copyStatic() {
       "    where = '';",
       '  }',
       `  if (!where.startsWith('chrome-extension://') || where.startsWith('chrome-extension://${OWN_RULES_ID}/')) return;`,
+      "  if (process.type !== 'service-worker' && !process.isMainFrame) return;",
       theirs,
       '})();',
       '',
     ].join('\n'),
   );
+  // The script that runs extensions' user scripts beside a page (main/user-scripts.ts). What those find as
+  // `chrome.runtime` is a text in it, run in their own world: an expression whose value holds its `begin`.
+  const scripts = await esbuild.build({ entryPoints: [path.join(root, 'src/preload/user-script-world.ts')], bundle: true, write: false, format: 'iife', globalName: 'userScriptWorld', platform: 'browser', target: 'chrome140', legalComments: 'none' });
+  await esbuild.build({
+    entryPoints: [path.join(root, 'src/preload/user-script-frame.ts')],
+    outfile: path.join(dist, 'main/user-script-frame.js'),
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    target: 'chrome140',
+    external: ['electron'],
+    legalComments: 'none',
+    define: { USER_SCRIPT_WORLD: JSON.stringify(`(() => { ${scripts.outputFiles[0].text}\n return { begin: userScriptWorld.begin }; })()`) },
+  });
   // Mozel's own rules for the engine (main/request-path.ts), an extension Chromium reads from its folder.
   await cp(path.join(root, 'src/own-rules'), path.join(dist, 'own-rules'), { recursive: true });
   const pkg = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));

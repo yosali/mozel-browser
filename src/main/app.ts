@@ -496,7 +496,11 @@ export async function bootstrap(): Promise<void> {
     beforeLoad: async (manifest) => {
       if (needsRequestPath(manifest)) await requestPath.take();
     },
-    afterLoad: (ext) => void extensionApi.loaded(ext).catch((error: unknown) => console.warn('[extensions] the lists of', ext.name, 'could not be turned on:', error)),
+    afterLoad: async (ext) => {
+      await extensionApi.ready(ext);
+      void extensionApi.loaded(ext).catch((error: unknown) => console.warn('[extensions] the lists of', ext.name, 'could not be turned on:', error));
+    },
+    afterRemove: () => extensionApi.tidy(extensions.folders()),
     store: { dir: path.join(userData, 'extensions-store'), fetch: fetchFromStore, chrome: process.versions.chrome ?? '' },
     copies: path.join(userData, 'extensions-copied'),
   });
@@ -520,6 +524,7 @@ export async function bootstrap(): Promise<void> {
     closeTab: (contents) => forExtensions.closeTab(contents),
     onActions: () => void sendExtensions(),
     downloads,
+    userScripts: { dir: path.join(userData, 'user-scripts'), script: path.join(__dirname, 'user-script-frame.js') },
     life: extensions,
   });
   app.on('will-quit', () => extensionApi.stop());
@@ -546,6 +551,7 @@ export async function bootstrap(): Promise<void> {
     if (!same) menuChanged();
   };
   await extensions.load();
+  extensionApi.tidy(extensions.folders());
   await requestPath.settled();
 
   const privateSessions = new Set<string>(); // space ids whose memory session is already hardened

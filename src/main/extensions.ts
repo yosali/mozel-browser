@@ -147,20 +147,25 @@ export class ExtensionManager {
   private readonly file: string;
   private readonly onChanged: () => void;
   private readonly beforeLoad: (manifest: Record<string, unknown>) => Promise<void>;
-  private readonly afterLoad: (ext: Extension) => void;
+  private readonly afterLoad: (ext: Extension) => unknown;
+  private readonly afterRemove: () => void;
   /** Extensions that are to be told that the browser has started (chrome.runtime.onStartup), by id. */
   private readonly toldStart = new Set<string>();
   private readonly store: StoreDeps | null;
   /** Mozel's folder for extensions copied from another browser: one folder per id, one per version inside it. */
   private readonly copies: string | null;
 
-  /** `beforeLoad`: what is to be ready before an extension with this manifest is loaded; `afterLoad`: it is there. */
-  constructor(options: { session: Session; file: string; onChanged: () => void; beforeLoad?: (manifest: Record<string, unknown>) => Promise<void>; afterLoad?: (ext: Extension) => void; store?: StoreDeps; copies?: string }) {
+  /**
+   * `beforeLoad`: what is to be ready before an extension with this manifest is loaded; `afterLoad`: it is there, and
+   * counts as loaded once this is done; `afterRemove`: one was removed.
+   */
+  constructor(options: { session: Session; file: string; onChanged: () => void; beforeLoad?: (manifest: Record<string, unknown>) => Promise<void>; afterLoad?: (ext: Extension) => unknown; afterRemove?: () => void; store?: StoreDeps; copies?: string }) {
     this.session = options.session;
     this.file = options.file;
     this.onChanged = options.onChanged;
     this.beforeLoad = options.beforeLoad ?? (() => Promise.resolve());
     this.afterLoad = options.afterLoad ?? (() => undefined);
+    this.afterRemove = options.afterRemove ?? (() => undefined);
     this.store = options.store ?? null;
     this.copies = options.copies ?? null;
   }
@@ -255,7 +260,13 @@ export class ExtensionManager {
     if (entry?.store && this.store) await rm(path.join(this.store.dir, entry.store), { recursive: true, force: true });
     const copied = entry ? this.copiedId(entry) : null;
     if (copied && this.copies) await rm(path.join(this.copies, copied), { recursive: true, force: true });
+    this.afterRemove();
     this.onChanged();
+  }
+
+  /** The folders of every extension that is added, also of one that is off. */
+  folders(): string[] {
+    return this.entries.map((entry) => entry.path);
   }
 
   private forget(folder: string): void {
@@ -574,6 +585,11 @@ export class ExtensionManager {
     return entry && version ? { entry, version } : null;
   }
 
+  /** Whether an extension of this id is on Mozel's list and loaded. */
+  isOn(id: string): boolean {
+    return this.entryOf(id) !== null;
+  }
+
   /** What chrome.runtime.onInstalled has to say to this extension; null once it was told of the version it has. */
   news(id: string): InstallNews | null {
     const here = this.entryOf(id);
@@ -637,7 +653,7 @@ export class ExtensionManager {
       this.errors.delete(folder);
       // Turned off or removed meanwhile: there was nothing to unload yet.
       if (!this.entries.some((entry) => entry.path === folder && entry.enabled)) this.unload(folder);
-      else this.afterLoad(ext);
+      else await this.afterLoad(ext);
     } catch (err) {
       this.errors.set(folder, err instanceof Error ? err.message : String(err));
     }

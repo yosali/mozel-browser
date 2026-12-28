@@ -40,7 +40,7 @@ import type { PermissionBroker } from './permissions.ts';
 import { decideFrameNavigation, decideNavigation, decidePopup, isHttpOrigin, pageKeyOf } from './policy.ts';
 import { requestedByForm } from './posted-page.ts';
 import { type Lookup, ReconnectWatch } from './reconnect.ts';
-import { secureWebPreferences } from './security.ts';
+import { OPENED_BY_A_PAGE, secureWebPreferences } from './security.ts';
 import { userAgentsOf } from './sessions.ts';
 import type { AppState } from './state.ts';
 import type { CueTarget, SwipeCueView } from './swipe-cue.ts';
@@ -1895,6 +1895,7 @@ export class TabManager {
       return {
         action: 'allow',
         outlivesOpener: true,
+        overrideBrowserWindowOptions: OPENED_BY_A_PAGE,
         createWindow: (options) => this.adoptPopup(itemId, options, details.disposition === 'background-tab', details.url),
       };
     });
@@ -2338,7 +2339,7 @@ export class TabManager {
     // Electron passes the guest WebContents it already created for the popup in `options`.
     const guest = (options as { webContents?: WebContents }).webContents;
     const view = guest
-      ? new WebContentsView({ webContents: guest })
+      ? new WebContentsView({ webContents: guest, ...OPENED_BY_A_PAGE })
       : new WebContentsView({ webPreferences: secureWebPreferences({ session: this.sessionFor(item.id), tab: true, quiet: true }) });
     this.register(item.id, view);
     // Set after the view exists: an address on a tab without a view is one to load (onStateChanged), and the guest loads it
